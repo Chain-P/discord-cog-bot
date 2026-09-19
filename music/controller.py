@@ -34,7 +34,7 @@ IDLE_TIMEOUT_SECONDS = 300
 EMPTY_CHANNEL_TIMEOUT_SECONDS = 15
 MAX_PLAYLIST_SONGS = 100
 RECONNECT_DELAY_SECONDS = 3
-DEFAULT_LOOP_QUEUE = True
+DEFAULT_LOOP_QUEUE = False
 MAX_ZERO_FRAME_RETRIES = 1
 # 20ms per Opus frame -- ~1s of pre-roll absorbs ffmpeg's connection/format
 # startup latency before discord.py's playback clock ever starts running, so
@@ -224,6 +224,19 @@ class MusicPlayer:
             self.voice_client.is_playing() or self.voice_client.is_paused()
         )
 
+    def reset_queue_state(self):
+        self.queue.clear()
+        self.history.clear()
+        self.current = None
+        self.loop_current = False
+        self.loop_queue = DEFAULT_LOOP_QUEUE
+        self._force_advance = False
+        self._advance_keep_in_rotation = True
+        self._play_generation += 1  # invalidate any still-prebuffering/retrying playback
+        if self._pending_retry_task is not None:
+            self._pending_retry_task.cancel()
+            self._pending_retry_task = None
+
     def _cancel_idle_timer(self):
         if self._idle_task is not None:
             self._idle_task.cancel()
@@ -242,6 +255,7 @@ class MusicPlayer:
             vc, self.voice_client = self.voice_client, None
             if vc is not None:
                 await vc.disconnect()
+            self.reset_queue_state()
 
         self._idle_task = bot_loop.create_task(_idle_disconnect())
 
@@ -258,6 +272,11 @@ class MusicPlayer:
             vc, self.voice_client = self.voice_client, None
             if vc is not None:
                 await vc.disconnect()
+            # Everyone left voice and stayed out -- treat this as the end of
+            # the listening session so a leftover queue doesn't resurface and
+            # play ahead of whatever gets queued next time (a stale queue
+            # sitting through an empty-channel disconnect was the reported bug).
+            self.reset_queue_state()
 
         self._empty_channel_task = bot_loop.create_task(_disconnect_if_still_empty())
 

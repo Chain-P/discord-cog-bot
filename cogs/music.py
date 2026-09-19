@@ -187,14 +187,29 @@ class Music(commands.Cog):
             await ctx.send("The queue is empty.")
             return
 
+        # Discord caps message content at 2000 chars -- a fixed "show 20"
+        # cap per section can still blow past that with long titles (never
+        # truncated elsewhere; this broke the command in practice: "In
+        # data.content: Must be 2000 or fewer in length."), so stop adding
+        # entries once we're near the limit instead of at a fixed count.
+        CONTENT_BUDGET = 1800
+
+        def fits(candidate_lines):
+            return sum(len(l) + 1 for l in candidate_lines) <= CONTENT_BUDGET
+
         lines = []
         if player.current is not None:
             lines.append(f"**Now playing:** {player.current.title} (requested by {player.current.requester_name})")
 
-        shown = list(player.queue)[:20]
-        for i, song in enumerate(shown, start=1):
-            lines.append(f"{i}. {song.title} (requested by {song.requester_name})")
-        remaining = len(player.queue) - len(shown)
+        shown = 0
+        for song in player.queue:
+            entry = f"{shown + 1}. {song.title} (requested by {song.requester_name})"
+            if not fits(lines + [entry]):
+                break
+            lines.append(entry)
+            shown += 1
+
+        remaining = len(player.queue) - shown
         if remaining > 0:
             lines.append(f"...and {remaining} more")
 
@@ -203,17 +218,26 @@ class Music(commands.Cog):
             # that's the same combined index space /remove accepts -- this
             # list isn't play order though, just whatever's queued up to be
             # reshuffled back in.
-            lines.append("🔁 Already played (will reshuffle back in):")
-            shown_history = list(player.history)[:20]
-            for i, song in enumerate(shown_history, start=len(player.queue) + 1):
-                lines.append(f"{i}. {song.title} (requested by {song.requester_name})")
-            remaining_history = len(player.history) - len(shown_history)
-            if remaining_history > 0:
-                lines.append(f"...and {remaining_history} more")
+            header = "🔁 Already played (will reshuffle back in):"
+            if fits(lines + [header]):
+                lines.append(header)
+                shown_history = 0
+                for i, song in enumerate(player.history, start=len(player.queue) + 1):
+                    entry = f"{i}. {song.title} (requested by {song.requester_name})"
+                    if not fits(lines + [entry]):
+                        break
+                    lines.append(entry)
+                    shown_history += 1
+                remaining_history = len(player.history) - shown_history
+                if remaining_history > 0:
+                    lines.append(f"...and {remaining_history} more")
         elif player.loop_queue:
             lines.append("🔁 Queue loop is on -- it'll reshuffle and replay once this runs out.")
 
-        await ctx.send("\n".join(lines))
+        content = "\n".join(lines)
+        if len(content) > 2000:
+            content = content[:1997] + "..."
+        await ctx.send(content)
 
     @commands.hybrid_command(name='nowplaying', aliases=['np'], brief="Shows the current song")
     @commands.guild_only()
@@ -223,6 +247,18 @@ class Music(commands.Cog):
             await ctx.send("Nothing is playing.")
             return
         await ctx.send(f"**Now playing:** {player.current.title} (requested by {player.current.requester_name})")
+
+    @commands.hybrid_command(name='clearqueue', brief="Clears the upcoming queue without stopping playback")
+    @commands.guild_only()
+    async def clearqueue(self, ctx):
+        player = self.get_player(ctx.guild.id)
+        if not player.queue and not player.history:
+            await ctx.send("The queue is already empty.")
+            return
+        count = len(player.queue)
+        player.queue.clear()
+        player.history.clear()
+        await ctx.send(f"Cleared {count} song(s) from the queue.")
 
     @commands.hybrid_command(brief="Removes a song from the queue by position, or the current song if no position is given")
     @commands.guild_only()
