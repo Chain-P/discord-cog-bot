@@ -4,6 +4,7 @@ import asyncio
 import queue
 import random
 import threading
+import time
 from collections import deque
 
 import discord
@@ -17,10 +18,10 @@ YTDL_OPTS = {
     'quiet': True,
     'default_search': 'ytsearch1',
     'skip_download': True,
-    # YouTube's web client increasingly needs a PO token / JS challenge
-    # solver that isn't set up here; the android client sidesteps that
-    # and reliably returns a playable stream without one.
-    'extractor_args': {'youtube': {'player_client': ['android']}},
+    # YouTube's default clients need a JS runtime to solve its player
+    # challenges (via yt-dlp-ejs). yt-dlp only enables deno by default, which
+    # has no 32-bit ARM build for the Pi -- node does, and must be on PATH.
+    'js_runtimes': {'node': {}},
 }
 
 FFMPEG_BEFORE_OPTIONS = '-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5'
@@ -36,6 +37,8 @@ MAX_PLAYLIST_SONGS = 100
 RECONNECT_DELAY_SECONDS = 3
 DEFAULT_LOOP_QUEUE = False
 MAX_ZERO_FRAME_RETRIES = 1
+EXTRACT_ATTEMPTS = 2
+EXTRACT_RETRY_DELAY_SECONDS = 2
 # 20ms per Opus frame -- ~1s of pre-roll absorbs ffmpeg's connection/format
 # startup latency before discord.py's playback clock ever starts running, so
 # that latency never shows up as an audible catch-up. Capped wait so a
@@ -60,11 +63,21 @@ def has_human_members(channel) -> bool:
 
 
 def _extract(query: str) -> dict:
-    with yt_dlp.YoutubeDL(YTDL_OPTS) as ydl:
-        info = ydl.extract_info(query, download=False)
-        if 'entries' in info:
-            info = info['entries'][0]
-        return info
+    # YouTube occasionally rejects a single request (bot check, no formats)
+    # that succeeds moments later, so retry once -- but only once and after a
+    # pause, since hammering it with back-to-back retries is itself what gets
+    # requests flagged as a bot.
+    for attempt in range(EXTRACT_ATTEMPTS):
+        try:
+            with yt_dlp.YoutubeDL(YTDL_OPTS) as ydl:
+                info = ydl.extract_info(query, download=False)
+                if 'entries' in info:
+                    info = info['entries'][0]
+                return info
+        except yt_dlp.utils.DownloadError:
+            if attempt == EXTRACT_ATTEMPTS - 1:
+                raise
+            time.sleep(EXTRACT_RETRY_DELAY_SECONDS)
 
 
 def _probe(query: str) -> dict:

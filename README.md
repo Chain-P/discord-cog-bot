@@ -63,6 +63,9 @@ cp .env.example .env   # fill in your bot token (dashboard vars optional)
 python main.py
 ```
 
+Music playback also needs `ffmpeg` and [Node.js](https://nodejs.org) (20+)
+on `PATH` — current `yt-dlp` uses it to solve YouTube's player challenges.
+
 `DISCORD_TOKEN` is the only required value for the bot itself. Prefix and
 moderator role are **per-guild**, not set in `.env` — once the bot is in a
 server:
